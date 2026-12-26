@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -58,6 +59,18 @@ class _P2PAction:
     local_slot: int
 
 
+def _take_slot(
+    available: list[tuple[float, int, int]], weight: float, capacity: int
+) -> tuple[int, int]:
+    """Assign one item by minimum (load, occupied slots, pack ID)."""
+    load, slot, pack = available[0]
+    if slot + 1 == capacity:
+        heapq.heappop(available)
+    else:
+        heapq.heapreplace(available, (load + weight, slot + 1, pack))
+    return pack, slot
+
+
 def balanced_packing(
     weight: torch.Tensor, num_packs: int
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -87,20 +100,12 @@ def balanced_packing(
         wl = weight_rows[layer]
         # Descending by weight, tie-break by original index (stable).
         order = sorted(range(num_items), key=lambda i: (-wl[i], i))
-        loads = [0.0] * num_packs
-        counts = [0] * num_packs
+        # Increasing pack IDs already form a min-heap. Only the winner changes.
+        available = [(0.0, 0, p) for p in range(num_packs)]
         pi = [0] * num_items
         rip = [0] * num_items
         for item in order:
-            # Deterministic tie-break: lower load, then lower count, then lower pack id.
-            best = min(
-                (p for p in range(num_packs) if counts[p] < cap),
-                key=lambda p: (loads[p], counts[p], p),
-            )
-            pi[item] = best
-            rip[item] = counts[best]
-            counts[best] += 1
-            loads[best] += wl[item]
+            pi[item], rip[item] = _take_slot(available, wl[item], cap)
         pack_index_rows.append(pi)
         rank_in_pack_rows.append(rip)
     pack_index = torch.tensor(pack_index_rows, dtype=torch.int32, device=weight.device)
@@ -308,17 +313,11 @@ def _placement_biased(
         for r in range(cnt[e]):
             cold_items.append((per, e, r))
     cold_items.sort(key=lambda x: (-x[0], x[1], x[2]))
-    gpu_load = [0.0] * num_gpus
-    gpu_cnt = [0] * num_gpus
+    available = [(0.0, 0, g) for g in range(num_gpus)]
     gpu_cold: list[list[tuple[int, int]]] = [[] for _ in range(num_gpus)]
     for load, e, r in cold_items:
-        best = min(
-            (g for g in range(num_gpus) if gpu_cnt[g] < cap_cold),
-            key=lambda g: (gpu_load[g], gpu_cnt[g], g),
-        )
+        best, _ = _take_slot(available, load, cap_cold)
         gpu_cold[best].append((e, r))
-        gpu_load[best] += load
-        gpu_cnt[best] += 1
 
     p2l = [0] * num_physical
     prank = [0] * num_physical
