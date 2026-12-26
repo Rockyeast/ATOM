@@ -124,7 +124,11 @@ def runtime(monkeypatch):
     groups.get_dp_group = lambda: group
     monkeypatch.setitem(sys.modules, "aiter.dist.parallel_state", groups)
     monkeypatch.setattr(torch.distributed, "get_process_group_ranks", list)
-    monkeypatch.setattr(torch.distributed, "new_group", lambda ranks: object())
+    monkeypatch.setattr(
+        torch.distributed,
+        "new_group",
+        lambda ranks, *, use_local_synchronization: object(),
+    )
     monkeypatch.setattr(torch.distributed, "barrier", lambda *a, **k: None)
     monkeypatch.setattr(eplb, "_MANAGER", None)
     monkeypatch.setattr(eplb, "_MONITOR", None)

@@ -1000,7 +1000,11 @@ def test_create_eplb_groups_and_rccl_communicator(monkeypatch):
     made: list[dict[str, Any]] = []
     barriers: list[Any] = []
 
-    def _new_group(ranks=None, backend=None, timeout=None):
+    def _new_group(
+        ranks=None, backend=None, timeout=None, *, use_local_synchronization
+    ):
+        # Disjoint pipeline stages create different migration groups at the same time.
+        assert use_local_synchronization
         made.append({"ranks": ranks, "backend": backend, "timeout": timeout})
         return object()
 
@@ -1009,17 +1013,20 @@ def test_create_eplb_groups_and_rccl_communicator(monkeypatch):
         torch.distributed, "barrier", lambda group=None: barriers.append(group)
     )
 
-    rccl = eplb_comm.create_eplb_groups("rccl", [0, 1], use_async=False)
-    assert made == [{"ranks": [0, 1], "backend": None, "timeout": None}]
+    # The second pipeline stage owns global ranks 2 and 3. Peer 1 below
+    # names the second member of that group (global rank 3).
+    stage_ranks = [2, 3]
+    rccl = eplb_comm.create_eplb_groups("rccl", stage_ranks, use_async=False)
+    assert made == [{"ranks": stage_ranks, "backend": None, "timeout": None}]
     assert rccl.main is rccl.runtime and barriers == [rccl.main]
 
     made.clear()
-    sync = eplb_comm.create_eplb_groups("mori_cco", [0, 1], use_async=False)
-    assert made == [{"ranks": [0, 1], "backend": "gloo", "timeout": None}]
+    sync = eplb_comm.create_eplb_groups("mori_cco", stage_ranks, use_async=False)
+    assert made == [{"ranks": stage_ranks, "backend": "gloo", "timeout": None}]
     assert sync.runtime is sync.main
 
     made.clear()
-    async_groups = eplb_comm.create_eplb_groups("symm_mem", [0, 1], use_async=True)
+    async_groups = eplb_comm.create_eplb_groups("symm_mem", stage_ranks, use_async=True)
     assert [m["backend"] for m in made] == ["gloo", "gloo"]
     assert made[0]["timeout"] is None
     assert made[1]["timeout"] == timedelta(seconds=30)
@@ -1041,7 +1048,9 @@ def test_create_eplb_groups_and_rccl_communicator(monkeypatch):
     batches: list[list[Any]] = []
     monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
     monkeypatch.setattr(
-        torch.distributed, "P2POp", lambda op, t, peer, group: (op, t, peer, group)
+        torch.distributed,
+        "P2POp",
+        lambda op, t, *, group_peer, group: (op, t, group_peer, group),
     )
     monkeypatch.setattr(
         torch.distributed,

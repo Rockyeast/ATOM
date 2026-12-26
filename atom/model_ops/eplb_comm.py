@@ -276,21 +276,27 @@ def create_eplb_groups(
 ) -> EplbGroups:
     """The groups ``backend``'s communicators run on, over ``ranks`` (the EP
     group's, in its order, so the plan's EP-relative peer ranks stay valid).
-    Collective over the default group: every rank calls it."""
+    Pipeline stages have disjoint EP groups. Rendezvous only with the
+    local stage's members so stages do not reuse a world-wide group ID."""
     if backend == "rccl":
         # Apart from the EP group: RCCL matches P2P per (peer, op order) on a
         # communicator, so a migration send sharing it with in-flight forward
         # ops to the same peer could cross-match and hang.
-        group = torch.distributed.new_group(ranks=ranks)
+        group = torch.distributed.new_group(ranks=ranks, use_local_synchronization=True)
         # batch_isend_irecv must not be a new RCCL group's first collective
         # when only some ranks take part (fill_redundant's P2P): every rank
         # joins this barrier first.
         torch.distributed.barrier(group=group)
         return EplbGroups(main=group, runtime=group)
-    main = torch.distributed.new_group(ranks=ranks, backend="gloo")
+    main = torch.distributed.new_group(
+        ranks=ranks, backend="gloo", use_local_synchronization=True
+    )
     runtime = (
         torch.distributed.new_group(
-            ranks=ranks, backend="gloo", timeout=_EPLB_WORKER_CPU_GROUP_TIMEOUT
+            ranks=ranks,
+            backend="gloo",
+            timeout=_EPLB_WORKER_CPU_GROUP_TIMEOUT,
+            use_local_synchronization=True,
         )
         if use_async
         else main
@@ -501,8 +507,8 @@ class RcclEplbCommunicator(EplbCommunicator):
                 torch.distributed.P2POp(
                     torch.distributed.isend,
                     _as_p2p_bytes(t),
-                    dst_rank,
-                    self._migration_group,
+                    group=self._migration_group,
+                    group_peer=dst_rank,
                 )
             )
 
@@ -519,8 +525,8 @@ class RcclEplbCommunicator(EplbCommunicator):
                 torch.distributed.P2POp(
                     torch.distributed.irecv,
                     _as_p2p_bytes(t),
-                    src_rank,
-                    self._migration_group,
+                    group=self._migration_group,
+                    group_peer=src_rank,
                 )
             )
 

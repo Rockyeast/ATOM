@@ -33,7 +33,9 @@ def eplb(stack, monkeypatch):
     monkeypatch.setattr(groups, "get_dp_group", lambda: dp)
     dist = torch.distributed
     monkeypatch.setattr(dist, "get_process_group_ranks", lambda group: [0, 1])
-    monkeypatch.setattr(dist, "new_group", lambda ranks: "migration")
+    monkeypatch.setattr(
+        dist, "new_group", lambda ranks, *, use_local_synchronization: "migration"
+    )
     monkeypatch.setattr(dist, "barrier", lambda group=None: None)
     del _SYNCED[:]
     monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: _SYNCED.append(1))
